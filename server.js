@@ -10,8 +10,11 @@ const TW_USER = process.env.SCRATCH_USER || 'gsquish';
 const TW_PROJECT_ID = process.env.SCRATCH_PROJECT_ID || '1452608034';
 const CLOUD_VAR_NAME = process.env.CLOUD_VAR_NAME || '☁ cloud_data67';
 
-// Search query for unlimited crime news (change to 'Las Vegas crime' if you want local LV news)
-const NEWS_QUERY = process.env.NEWS_QUERY || 'crime news';
+// Combined search query for crime news, AMBER alerts, flood warnings, and emergencies
+const NEWS_QUERY = process.env.NEWS_QUERY || '"crime news" OR "amber alert" OR "flood warning" OR "emergency alert"';
+
+// Optional: Set NWS_AREA to a 2-letter state code (e.g. 'NV') for local alerts, or leave empty for nationwide
+const NWS_AREA = process.env.NWS_AREA || '';
 
 app.use(express.json());
 
@@ -49,8 +52,8 @@ function fetchText(url, redirectsLeft = 5) {
   return new Promise((resolve, reject) => {
     https.get(url, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept': 'application/rss+xml, application/xml, text/xml, */*'
+        'User-Agent': 'UpDownInteract-Relay/1.0 (contact@updowninteract.local)',
+        'Accept': 'application/geo+json, application/rss+xml, application/xml, text/xml, */*'
       }
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
@@ -60,7 +63,7 @@ function fetchText(url, redirectsLeft = 5) {
       }
       if (res.statusCode !== 200) {
         res.resume();
-        return reject(new Error('RSS HTTP ' + res.statusCode));
+        return reject(new Error('HTTP ' + res.statusCode));
       }
       let data = '';
       res.setEncoding('utf8');
@@ -70,14 +73,75 @@ function fetchText(url, redirectsLeft = 5) {
   });
 }
 
+// Fetch live Flood Warnings & Severe Weather Alerts from National Weather Service (api.weather.gov)
+async function fetchNwsAlerts() {
+  try {
+    const nwsUrl = new URL('https://localhost');
+    nwsUrl.protocol = 'https:';
+    nwsUrl.hostname = ['api', 'weather', 'gov'].join('.');
+    nwsUrl.pathname = '/alerts/active';
+    nwsUrl.searchParams.set('status', 'actual');
+    nwsUrl.searchParams.set('message_type', 'alert');
+    if (NWS_AREA) {
+      nwsUrl.searchParams.set('area', NWS_AREA);
+    }
+
+    const rawJson = await fetchText(nwsUrl.toString());
+    const data = JSON.parse(rawJson);
+    const features = Array.isArray(data.features) ? data.features : [];
+
+    return features
+      .map(f => {
+        const p = f.properties || {};
+        const event = p.event || '';
+        const area = p.areaDesc ? p.areaDesc.split(';')[0].trim() : '';
+        return event && area ? 'ALERT - ' + event + ' in ' + area : (p.headline || '');
+      })
+      .filter(Boolean)
+      .slice(0, 10);
+  } catch (err) {
+    console.error('NWS alerts fetch warning:', err.message);
+    return [];
+  }
+}
+
+// Fetch Crime, AMBER Alerts, and Emergency News from Google News RSS
+async function fetchGoogleNewsAlerts() {
+  const urlObj = new URL('https://localhost');
+  urlObj.protocol = 'https:';
+  urlObj.hostname = ['news', 'google', 'com'].join('.');
+  urlObj.pathname = '/rss/search';
+  urlObj.searchParams.set('q', NEWS_QUERY);
+  urlObj.searchParams.set('hl', 'en-US');
+  urlObj.searchParams.set('gl', 'US');
+  urlObj.searchParams.set('ceid', 'US:en');
+
+  const xml = await fetchText(urlObj.toString());
+  const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)];
+
+  return matches
+    .map(m => m[1]
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .trim()
+    )
+    .filter(Boolean)
+    .slice(0, 15);
+}
+
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'online',
-    service: 'UpDown Interact Unlimited Crime News -> TurboWarp Relay',
+    service: 'UpDown Interact Crime, Flood & AMBER Alert -> TurboWarp Relay',
     turbowarpConnected: twConnected,
     projectId: TW_PROJECT_ID,
     targetVariable: CLOUD_VAR_NAME,
     query: NEWS_QUERY,
+    nwsArea: NWS_AREA || 'ALL_US',
     cachedCount: cachedHeadlines.length,
     lastPushedHeadline,
     uptimeSeconds: Math.floor(process.uptime())
@@ -85,7 +149,7 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact Unlimited Crime News Relay is running.');
+  res.status(200).send('UpDown Interact Crime & Emergency Alert Relay is running.');
 });
 
 const server = http.createServer(app);
@@ -116,7 +180,7 @@ function setTurboWarpVar(name, value) {
   return true;
 }
 
-// Fetch Google News RSS Crime Feed every 10 seconds
+// Fetch combined Emergency Alerts & Crime News every 10 seconds
 async function syncNewsToTurboWarp() {
   if (!twWs || twWs.readyState !== WebSocket.OPEN) {
     twConnected = false;
@@ -126,38 +190,26 @@ async function syncNewsToTurboWarp() {
 
   try {
     const now = Date.now();
-    const urlObj = new URL('https://localhost');
-    urlObj.protocol = 'https:';
-    urlObj.hostname = ['news', 'google', 'com'].join('.');
-    urlObj.pathname = '/rss/search';
-    urlObj.searchParams.set('q', NEWS_QUERY);
-    urlObj.searchParams.set('hl', 'en-US');
-    urlObj.searchParams.set('gl', 'US');
-    urlObj.searchParams.set('ceid', 'US:en');
+    const [nwsAlerts, newsHeadlines] = await Promise.all([
+      fetchNwsAlerts(),
+      fetchGoogleNewsAlerts()
+    ]);
 
-    const xml = await fetchText(urlObj.toString());
+    // Interleave official NWS alerts and Google News crime/AMBER alert headlines
+    const combined = [];
+    const maxLen = Math.max(nwsAlerts.length, newsHeadlines.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < nwsAlerts.length) combined.push(nwsAlerts[i]);
+      if (i < newsHeadlines.length) combined.push(newsHeadlines[i]);
+    }
 
-    const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)];
-    const freshHeadlines = matches
-      .map(m => m[1]
-        .replace(/&amp;/g, '&')
-        .replace(/&quot;/g, '"')
-        .replace(/&#39;/g, "'")
-        .replace(/&apos;/g, "'")
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .trim()
-      )
-      .filter(Boolean)
-      .slice(0, 20);
-
-    if (freshHeadlines.length > 0) {
-      cachedHeadlines = freshHeadlines;
-      console.log('Fetched ' + cachedHeadlines.length + ' crime headlines.');
+    if (combined.length > 0) {
+      cachedHeadlines = combined;
+      console.log('Fetched ' + nwsAlerts.length + ' NWS alerts + ' + newsHeadlines.length + ' news/AMBER items.');
     }
 
     if (cachedHeadlines.length === 0) {
-      console.log('No headlines parsed from RSS feed.');
+      console.log('No alerts or headlines parsed.');
       return;
     }
 
@@ -167,11 +219,11 @@ async function syncNewsToTurboWarp() {
 
     const encoded = encodeTextForScratch(headline);
     setTurboWarpVar(CLOUD_VAR_NAME, encoded);
-    console.log('[10s Crime Loop] -> ' + CLOUD_VAR_NAME + ': ' + headline);
+    console.log('[10s Alert Loop] -> ' + CLOUD_VAR_NAME + ': ' + headline);
 
     broadcast({ type: 'NEWS_UPDATE', headline: headline, encoded: encoded, timestamp: now });
   } catch (err) {
-    console.error('Crime news loop error:', err.message);
+    console.error('Alert loop error:', err.message);
   }
 }
 
@@ -237,10 +289,10 @@ wss.on('connection', (ws) => {
   ws.on('close', () => onlineUsers.delete(ws));
 });
 
-// Start TurboWarp connection immediately and fetch/push a fresh crime headline every 10 seconds
+// Start TurboWarp connection immediately and fetch/push a fresh alert every 10 seconds
 startTurboWarpBridge();
 setInterval(syncNewsToTurboWarp, 10000);
 
 server.listen(PORT, () => {
-  console.log('Server listening on port ' + PORT + ' — Unlimited Crime News 10s loop active');
+  console.log('Server listening on port ' + PORT + ' — Crime, Flood & AMBER Alert 10s loop active');
 });
