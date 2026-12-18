@@ -76,7 +76,7 @@ function broadcast(payload) {
 
 function setTurboWarpVar(name, value) {
   if (!twWs || twWs.readyState !== WebSocket.OPEN) return false;
-  const cleanName = name.startsWith('☁ ') ? name : `☁ ${name}`;
+  const cleanName = name.startsWith('☁ ') ? name : '☁ ' + name;
   const cleanVal = String(value).replace(/[^0-9.-]/g, '');
   if (!cleanVal) return false;
 
@@ -102,7 +102,14 @@ async function syncNewsToTurboWarp() {
     const now = Date.now();
     // Pull fresh batch of 20 crime headlines every 3 minutes (180,000 ms)
     if (cachedHeadlines.length === 0 || now - lastFetchTime > 180000) {
-      const rssUrl = `https://google.com{encodeURIComponent(NEWS_QUERY)}&hl=en-US&gl=US&ceid=US:en`;
+      const params = new URLSearchParams({
+        q: NEWS_QUERY,
+        hl: 'en-US',
+        gl: 'US',
+        ceid: 'US:en'
+      });
+      const rssUrl = 'https://' + 'https://google.com?' + params.toString();
+
       const res = await fetch(rssUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UpDownInteractBot/1.0)' }
       });
@@ -125,7 +132,7 @@ async function syncNewsToTurboWarp() {
 
       lastFetchTime = now;
       headlineIndex = 0;
-      console.log(`Fetched ${cachedHeadlines.length} crime headlines.`);
+      console.log('Fetched ' + cachedHeadlines.length + ' crime headlines.');
     }
 
     if (cachedHeadlines.length === 0) return;
@@ -136,9 +143,9 @@ async function syncNewsToTurboWarp() {
 
     const encoded = encodeTextForScratch(headline);
     setTurboWarpVar(CLOUD_VAR_NAME, encoded);
-    console.log(`[10s Crime Loop] -> ${CLOUD_VAR_NAME}: ${headline}`);
+    console.log('[10s Crime Loop] -> ' + CLOUD_VAR_NAME + ': ' + headline);
 
-    broadcast({ type: 'NEWS_UPDATE', headline, encoded, timestamp: now });
+    broadcast({ type: 'NEWS_UPDATE', headline: headline, encoded: encoded, timestamp: now });
   } catch (err) {
     console.error('Crime news loop error:', err.message);
   }
@@ -191,7 +198,7 @@ function startTurboWarpBridge() {
   twWs.on('close', (code) => {
     twConnected = false;
     twWs = null;
-    console.log(`TurboWarp Cloud closed (Code ${code})—reconnecting in 5s...`);
+    console.log('TurboWarp Cloud closed (Code ' + code + ')—reconnecting in 5s...');
     setTimeout(startTurboWarpBridge, 5000);
   });
 
@@ -211,5 +218,5 @@ startTurboWarpBridge();
 setInterval(syncNewsToTurboWarp, 10000);
 
 server.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT} — Unlimited Crime News 10s loop active`);
+  console.log('Server listening on port ' + PORT + ' — Unlimited Crime News 10s loop active');
 });
