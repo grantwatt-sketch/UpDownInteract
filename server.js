@@ -37,7 +37,6 @@ function encodeTextForScratch(text) {
   return digits || '01';
 }
 
-// Health Check Route
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'online',
@@ -52,7 +51,7 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact WebSocket & TurboWarp GNews Relay is running. Connect via wss://https://onrender.com');
+  res.status(200).send('UpDown Interact WebSocket & TurboWarp GNews Relay is running.');
 });
 
 const server = http.createServer(app);
@@ -273,12 +272,9 @@ wss.on('connection', (ws) => {
 });
 
 function startTurboWarpBridge() {
-  const twHost = 'clouddata.turbowarp.' + 'org';
-  const twOrigin = 'https://turbowarp.' + 'org';
-
-  twWs = new WebSocket('wss://' + twHost, {
+  twWs = new WebSocket('wss://clouddata.turbowarp.org', {
     headers: {
-      'Origin': twOrigin,
+      'Origin': 'https://turbowarp.org',
       'User-Agent': 'UpDownInteract-Bridge/1.0'
     }
   });
@@ -301,7 +297,6 @@ function startTurboWarpBridge() {
       try {
         const msg = JSON.parse(line);
         if (msg.method === 'set') {
-          // Allow Scratch project itself to request a fresh headline by setting ☁ cloud_data67 to 1
           if (msg.name === CLOUD_VAR_NAME && String(msg.value) === '1') {
             syncNewsToTurboWarp();
           }
@@ -341,10 +336,13 @@ const heartbeatInterval = setInterval(() => {
     ws.ping();
   });
 }, 30000);
+
 wss.on('close', () => {
-clearInterval(heartbeatInterval);
+  clearInterval(heartbeatInterval);
 });
+
 startTurboWarpBridge();
+
 server.listen(PORT, () => {
-console.log(UpDown Interact WSS + TurboWarp GNews server listening on port ${PORT});
+  console.log(`UpDown Interact WSS + TurboWarp GNews server listening on port ${PORT}`);
 });
