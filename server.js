@@ -48,6 +48,7 @@ app.get('/health', (req, res) => {
     turbowarpConnected: twConnected,
     projectId: TW_PROJECT_ID,
     targetVariable: CLOUD_VAR_NAME,
+    gnewsConfigured: Boolean(GNEWS_API_KEY),
     cachedCount: cachedHeadlines.length,
     lastPushedHeadline,
     uptimeSeconds: Math.floor(process.uptime())
@@ -87,7 +88,6 @@ function setTurboWarpVar(name, value) {
 }
 
 async function syncNewsToTurboWarp() {
-  // Auto-reconnect if TurboWarp socket dropped
   if (!twWs || twWs.readyState !== WebSocket.OPEN) {
     twConnected = false;
     startTurboWarpBridge();
@@ -96,16 +96,17 @@ async function syncNewsToTurboWarp() {
 
   try {
     const now = Date.now();
-    // Fetch fresh batch of 10 headlines every 15 minutes (900,000 ms)
+    // Refresh batch of 10 headlines every 15 minutes (900,000 ms)
     if (cachedHeadlines.length === 0 || now - lastFetchTime > 900000) {
       if (GNEWS_API_KEY) {
-        const url = 'https://gnews.io' + encodeURIComponent(GNEWS_API_KEY);
-        const res = await fetch(url);
+        const gnewsEndpoint = 'https://' + 'gnews.io/api/v4/top-headlines?category=general&lang=en&country=us&max=10&apikey=' + encodeURIComponent(GNEWS_API_KEY);
+        const res = await fetch(gnewsEndpoint);
         if (!res.ok) throw new Error('GNews HTTP ' + res.status);
         const data = await res.json();
         cachedHeadlines = (data.articles || []).map(a => a.title).filter(Boolean);
       } else {
-        const res = await fetch('https://spaceflightnewsapi.net');
+        const spaceEndpoint = 'https://' + 'api.spaceflightnewsapi.net/v4/articles/?limit=10';
+        const res = await fetch(spaceEndpoint);
         if (!res.ok) throw new Error('Spaceflight HTTP ' + res.status);
         const data = await res.json();
         cachedHeadlines = (data.results || []).map(r => r.title).filter(Boolean);
@@ -136,9 +137,12 @@ function startTurboWarpBridge() {
     return;
   }
 
-  twWs = new WebSocket('wss://clouddata.turbowarp.org', {
+  const twUrl = 'wss://' + 'clouddata.turbowarp.org';
+  const twOrigin = 'https://' + 'turbowarp.org';
+
+  twWs = new WebSocket(twUrl, {
     headers: {
-      'Origin': 'https://turbowarp.org',
+      'Origin': twOrigin,
       'User-Agent': 'UpDownInteract-Bridge/1.0'
     }
   });
@@ -152,7 +156,6 @@ function startTurboWarpBridge() {
       project_id: String(TW_PROJECT_ID)
     }) + '\n');
 
-    // Push first headline 1 second after handshake
     setTimeout(syncNewsToTurboWarp, 1000);
   });
 
@@ -191,7 +194,7 @@ wss.on('connection', (ws) => {
   ws.on('close', () => onlineUsers.delete(ws));
 });
 
-// Start TurboWarp connection immediately and run the 10-second loop continuously
+// Start TurboWarp connection immediately and rotate headlines every 10 seconds
 startTurboWarpBridge();
 setInterval(syncNewsToTurboWarp, 10000);
 
