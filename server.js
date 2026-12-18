@@ -8,7 +8,9 @@ const PORT = process.env.PORT || 8080;
 const TW_USER = process.env.SCRATCH_USER || 'gsquish';
 const TW_PROJECT_ID = process.env.SCRATCH_PROJECT_ID || '1452608034';
 const CLOUD_VAR_NAME = process.env.CLOUD_VAR_NAME || '☁ cloud_data67';
-const GNEWS_API_KEY = process.env.GNEWS_API_KEY || '';
+
+// Search query for unlimited crime news (change to 'Las Vegas crime' if you want local LV news)
+const NEWS_QUERY = process.env.NEWS_QUERY || 'crime news';
 
 app.use(express.json());
 
@@ -45,10 +47,11 @@ function encodeTextForScratch(text) {
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'online',
+    service: 'UpDown Interact Unlimited Crime News -> TurboWarp Relay',
     turbowarpConnected: twConnected,
     projectId: TW_PROJECT_ID,
     targetVariable: CLOUD_VAR_NAME,
-    gnewsConfigured: Boolean(GNEWS_API_KEY),
+    query: NEWS_QUERY,
     cachedCount: cachedHeadlines.length,
     lastPushedHeadline,
     uptimeSeconds: Math.floor(process.uptime())
@@ -56,7 +59,7 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact Auto-News Relay is running.');
+  res.status(200).send('UpDown Interact Unlimited Crime News Relay is running.');
 });
 
 const server = http.createServer(app);
@@ -87,6 +90,7 @@ function setTurboWarpVar(name, value) {
   return true;
 }
 
+// Unlimited Google News RSS Crime Feed (Zero API keys, no daily rate cap)
 async function syncNewsToTurboWarp() {
   if (!twWs || twWs.readyState !== WebSocket.OPEN) {
     twConnected = false;
@@ -96,24 +100,31 @@ async function syncNewsToTurboWarp() {
 
   try {
     const now = Date.now();
-    // Refresh batch of 10 headlines every 15 minutes (900,000 ms)
-    if (cachedHeadlines.length === 0 || now - lastFetchTime > 900000) {
-      if (GNEWS_API_KEY) {
-        const gnewsEndpoint = 'https://' + 'gnews.io/api/v4/top-headlines?category=general&lang=en&country=us&max=10&apikey=' + encodeURIComponent(GNEWS_API_KEY);
-        const res = await fetch(gnewsEndpoint);
-        if (!res.ok) throw new Error('GNews HTTP ' + res.status);
-        const data = await res.json();
-        cachedHeadlines = (data.articles || []).map(a => a.title).filter(Boolean);
-      } else {
-        const spaceEndpoint = 'https://' + 'api.spaceflightnewsapi.net/v4/articles/?limit=10';
-        const res = await fetch(spaceEndpoint);
-        if (!res.ok) throw new Error('Spaceflight HTTP ' + res.status);
-        const data = await res.json();
-        cachedHeadlines = (data.results || []).map(r => r.title).filter(Boolean);
-      }
+    // Pull fresh batch of 20 crime headlines every 3 minutes (180,000 ms)
+    if (cachedHeadlines.length === 0 || now - lastFetchTime > 180000) {
+      const rssUrl = 'https://' + 'https://google.com' + encodeURIComponent(NEWS_QUERY) + '&hl=en-US&gl=US&ceid=US:en';
+      const res = await fetch(rssUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UpDownInteractBot/1.0)' }
+      });
+      if (!res.ok) throw new Error('RSS HTTP ' + res.status);
+      const xml = await res.text();
+
+      const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)];
+      cachedHeadlines = matches
+        .map(m => m[1]
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .trim()
+        )
+        .filter(Boolean)
+        .slice(0, 20);
+
       lastFetchTime = now;
       headlineIndex = 0;
-      console.log(`Fetched ${cachedHeadlines.length} headlines into cache.`);
+      console.log(`Fetched ${cachedHeadlines.length} crime headlines.`);
     }
 
     if (cachedHeadlines.length === 0) return;
@@ -124,11 +135,11 @@ async function syncNewsToTurboWarp() {
 
     const encoded = encodeTextForScratch(headline);
     setTurboWarpVar(CLOUD_VAR_NAME, encoded);
-    console.log(`[10s Loop] Pushed -> ${CLOUD_VAR_NAME}: ${headline}`);
+    console.log(`[10s Crime Loop] -> ${CLOUD_VAR_NAME}: ${headline}`);
 
     broadcast({ type: 'NEWS_UPDATE', headline, encoded, timestamp: now });
   } catch (err) {
-    console.error('News loop error:', err.message);
+    console.error('Crime news loop error:', err.message);
   }
 }
 
@@ -194,10 +205,10 @@ wss.on('connection', (ws) => {
   ws.on('close', () => onlineUsers.delete(ws));
 });
 
-// Start TurboWarp connection immediately and rotate headlines every 10 seconds
+// Start TurboWarp connection immediately and push a fresh crime headline every 10 seconds
 startTurboWarpBridge();
 setInterval(syncNewsToTurboWarp, 10000);
 
 server.listen(PORT, () => {
-  console.log(`Server listening on port ${PORT} — 10s TurboWarp auto-loop active`);
+  console.log(`Server listening on port ${PORT} — Unlimited Crime News 10s loop active`);
 });
