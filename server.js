@@ -216,19 +216,19 @@ const ScratchCloud = require('scratch-cloud');
 let scratchCloudSession = null;
 
 async function startScratchBridge() {
-  if (!process.env.SCRATCH_USER || !process.env.SCRATCH_PASS || !process.env.SCRATCH_PROJECT_ID) {
+  if (!process.env.gsquish || !process.env.547257729 || !process.env.1452608034) {
     console.log('Scratch credentials missing—skipping Scratch Cloud bridge.');
     return;
   }
 
   try {
     const session = await ScratchCloud.createSession(
-      process.env.SCRATCH_USER,
-      process.env.SCRATCH_PASS
+      process.env.gsquish,
+      process.env.547257729
     );
-    scratchCloudSession = session.createCloudSession(process.env.SCRATCH_PROJECT_ID);
+    scratchCloudSession = session.createCloudSession(process.env.1452608034);
     await scratchCloudSession.connect();
-    console.log('Connected to Scratch Cloud Project:', process.env.SCRATCH_PROJECT_ID);
+    console.log('Connected to Scratch Cloud Project:', process.env.1452608034);
 
     // Relay updates from Scratch -> Your WebSocket clients
     scratchCloudSession.on('set', (name, value) => {
