@@ -98,26 +98,31 @@ function setTurboWarpVar(name, value) {
   return true;
 }
 
-// Fetch GNews Headline & Push Encoded Digits to ☁ cloud_data67
+// Fetch GNews (or free fallback) & Push Encoded Digits to ☁ cloud_data67
 async function syncNewsToTurboWarp() {
-  if (!twConnected) return;
+  if (!twConnected) {
+    console.log('Skipped news sync: TurboWarp not connected yet.');
+    return { ok: false, reason: 'TurboWarp not connected' };
+  }
+
   try {
     let headline = '';
     if (GNEWS_API_KEY) {
-      const url = `https://gnews.io{encodeURIComponent(GNEWS_API_KEY)}`;
+      const url = 'https://gnews.io' + encodeURIComponent(GNEWS_API_KEY);
       const res = await fetch(url);
-      if (!res.ok) throw new Error(`GNews HTTP ${res.status}`);
+      if (!res.ok) throw new Error('GNews HTTP ' + res.status);
       const data = await res.json();
-      headline = data.articles?.[0]?.title || 'NO HEADLINES FOUND';
+      headline = (data.articles && data.articles[0] && data.articles[0].title) || 'NO HEADLINES FOUND';
     } else {
       const res = await fetch('https://spaceflightnewsapi.net');
+      if (!res.ok) throw new Error('Fallback News HTTP ' + res.status);
       const data = await res.json();
-      headline = data.results?.[0]?.title || 'SET GNEWS_API_KEY IN RENDER';
+      headline = (data.results && data.results[0] && data.results[0].title) || 'NO HEADLINES FOUND';
     }
 
     const encoded = encodeTextForScratch(headline);
-    setTurboWarpVar(CLOUD_VAR_NAME, encoded);
-    console.log(`Synced News -> ${CLOUD_VAR_NAME} (${headline})`);
+    const sent = setTurboWarpVar(CLOUD_VAR_NAME, encoded);
+    console.log(`Synced News -> ${CLOUD_VAR_NAME} | Sent: ${sent} | Headline: ${headline}`);
 
     broadcast({
       type: 'NEWS_UPDATE',
@@ -125,10 +130,19 @@ async function syncNewsToTurboWarp() {
       encoded,
       timestamp: Date.now()
     });
+
+    return { ok: sent, headline, encoded };
   } catch (err) {
     console.error('News sync failed:', err.message);
+    return { ok: false, error: err.message };
   }
 }
+
+// Instant browser trigger to force a news update & see the exact result
+app.get('/test-news', async (req, res) => {
+  const result = await syncNewsToTurboWarp();
+  res.json(result);
+});
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;
