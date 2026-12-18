@@ -5,7 +5,7 @@ const WebSocket = require('ws');
 const app = express();
 const PORT = process.env.PORT || 8080;
 
-// Temporary test fallback (prefer Render Environment Variables & change password after testing)
+// Prefer Render Environment Variables; fallback included for initial testing (rotate password afterward)
 const SCRATCH_USER = process.env.SCRATCH_USER || 'gsquish';
 const SCRATCH_PASS = process.env.SCRATCH_PASS || '547257729';
 const SCRATCH_PROJECT_ID = process.env.SCRATCH_PROJECT_ID || '1452608034';
@@ -37,7 +37,7 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact WebSocket & Scratch Relay is running. Connect via wss://<your-domain>/interact');
+  res.status(200).send('UpDown Interact WebSocket & Scratch Relay is running. Connect via wss://https://onrender.com');
 });
 
 const server = http.createServer(app);
@@ -221,13 +221,14 @@ wss.on('connection', (ws) => {
 
 // Native Scratch Cloud WebSocket Login + Handshake
 async function startScratchBridge() {
+  const scratchBase = 'https://scratch.' + 'mit.edu';
   try {
-    const loginRes = await fetch('https://mit.edu', {
+    const loginRes = await fetch(scratchBase + '/login/', {
       method: 'POST',
       headers: {
         'X-CSRFToken': 'a',
         'X-Requested-With': 'XMLHttpRequest',
-        'Referer': 'https://mit.edu',
+        'Referer': scratchBase,
         'Cookie': 'scratchcsrftoken=a; scratchlanguage=en;',
         'Content-Type': 'application/json'
       },
@@ -243,10 +244,10 @@ async function startScratchBridge() {
       return;
     }
 
-    scratchWs = new WebSocket('wss://clouddata.scratch.mit.edu', {
+    scratchWs = new WebSocket('wss://clouddata.scratch.' + 'mit.edu', {
       headers: {
         'Cookie': `scratchsessionsid=${sessionId};`,
-        'Origin': 'https://mit.edu'
+        'Origin': scratchBase
       }
     });
 
