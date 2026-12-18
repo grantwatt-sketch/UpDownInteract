@@ -7,6 +7,8 @@ const PORT = process.env.PORT || 8080;
 
 const TW_USER = process.env.SCRATCH_USER || 'gsquish';
 const TW_PROJECT_ID = process.env.SCRATCH_PROJECT_ID || '1452608034';
+const CLOUD_VAR_NAME = process.env.CLOUD_VAR_NAME || '☁ cloud_data67';
+const GNEWS_API_KEY = process.env.GNEWS_API_KEY || '';
 
 app.use(express.json());
 
@@ -22,20 +24,35 @@ const onlineUsers = new Map();
 let twWs = null;
 let twConnected = false;
 
+const CHAR_MAP = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!?-';
+
+function encodeTextForScratch(text) {
+  const clean = String(text).toUpperCase().slice(0, 125); // 250 digits max (<256 Scratch limit)
+  let digits = '';
+  for (const ch of clean) {
+    const idx = CHAR_MAP.indexOf(ch);
+    const code = idx >= 0 ? idx + 1 : 1; // 01 = space, 02 = A, 03 = B...
+    digits += String(code).padStart(2, '0');
+  }
+  return digits || '01';
+}
+
 // Health Check Route
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'online',
-    service: 'UpDown Interact WSS + TurboWarp Cloud Bridge',
+    service: 'UpDown Interact WSS + TurboWarp GNews Bridge',
     onlineCount: onlineUsers.size,
     turbowarpConnected: twConnected,
     projectId: TW_PROJECT_ID,
+    targetVariable: CLOUD_VAR_NAME,
+    gnewsConfigured: Boolean(GNEWS_API_KEY),
     uptimeSeconds: Math.floor(process.uptime())
   });
 });
 
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact WebSocket & TurboWarp Relay is running. Connect via wss://https://onrender.com');
+  res.status(200).send('UpDown Interact WebSocket & TurboWarp GNews Relay is running. Connect via wss://https://onrender.com');
 });
 
 const server = http.createServer(app);
@@ -82,14 +99,47 @@ function setTurboWarpVar(name, value) {
   return true;
 }
 
+// Fetch GNews Headline & Push Encoded Digits to ☁ cloud_data67
+async function syncNewsToTurboWarp() {
+  if (!twConnected) return;
+  try {
+    let headline = '';
+    if (GNEWS_API_KEY) {
+      const url = `https://gnews.io{encodeURIComponent(GNEWS_API_KEY)}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`GNews HTTP ${res.status}`);
+      const data = await res.json();
+      headline = data.articles?.[0]?.title || 'NO HEADLINES FOUND';
+    } else {
+      const res = await fetch('https://spaceflightnewsapi.net');
+      const data = await res.json();
+      headline = data.results?.[0]?.title || 'SET GNEWS_API_KEY IN RENDER';
+    }
+
+    const encoded = encodeTextForScratch(headline);
+    setTurboWarpVar(CLOUD_VAR_NAME, encoded);
+    console.log(`Synced News -> ${CLOUD_VAR_NAME} (${headline})`);
+
+    broadcast({
+      type: 'NEWS_UPDATE',
+      headline,
+      encoded,
+      timestamp: Date.now()
+    });
+  } catch (err) {
+    console.error('News sync failed:', err.message);
+  }
+}
+
 wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
 
   ws.send(JSON.stringify({
     type: 'SYSTEM_WELCOME',
-    message: 'Connected to UpDown Interact WSS + TurboWarp relay.',
+    message: 'Connected to UpDown Interact WSS + TurboWarp GNews relay.',
     turbowarpConnected: twConnected,
+    targetVariable: CLOUD_VAR_NAME,
     timestamp: Date.now()
   }));
 
@@ -185,7 +235,7 @@ wss.on('connection', (ws) => {
       }
 
       case 'SET_SCRATCH_CLOUD': {
-        const varName = String(data.variable || '☁ bridge_data');
+        const varName = String(data.variable || CLOUD_VAR_NAME);
         const ok = setTurboWarpVar(varName, data.value);
         if (!ok) {
           ws.send(JSON.stringify({ type: 'ERROR', message: 'TurboWarp not connected or non-numeric value.' }));
@@ -197,6 +247,11 @@ wss.on('connection', (ws) => {
           value: String(data.value),
           timestamp: Date.now()
         }));
+        break;
+      }
+
+      case 'REFRESH_NEWS': {
+        syncNewsToTurboWarp();
         break;
       }
 
@@ -217,7 +272,6 @@ wss.on('connection', (ws) => {
   });
 });
 
-// Connect to TurboWarp Cloud (Zero cookies or login required)
 function startTurboWarpBridge() {
   const twHost = 'clouddata.turbowarp.' + 'org';
   const twOrigin = 'https://turbowarp.' + 'org';
@@ -237,6 +291,8 @@ function startTurboWarpBridge() {
       user: TW_USER,
       project_id: String(TW_PROJECT_ID)
     }) + '\n');
+
+    setTimeout(syncNewsToTurboWarp, 2000);
   });
 
   twWs.on('message', (raw) => {
@@ -245,6 +301,11 @@ function startTurboWarpBridge() {
       try {
         const msg = JSON.parse(line);
         if (msg.method === 'set') {
+          // Allow Scratch project itself to request a fresh headline by setting ☁ cloud_data67 to 1
+          if (msg.name === CLOUD_VAR_NAME && String(msg.value) === '1') {
+            syncNewsToTurboWarp();
+          }
+
           broadcast({
             type: 'SCRATCH_UPDATE',
             variable: msg.name,
@@ -267,6 +328,9 @@ function startTurboWarpBridge() {
   });
 }
 
+// Refresh GNews every 15 minutes (96 requests/day, within GNews's 100/day free limit)
+setInterval(syncNewsToTurboWarp, 900000);
+
 const heartbeatInterval = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (ws.isAlive === false) {
@@ -277,13 +341,10 @@ const heartbeatInterval = setInterval(() => {
     ws.ping();
   });
 }, 30000);
-
 wss.on('close', () => {
-  clearInterval(heartbeatInterval);
+clearInterval(heartbeatInterval);
 });
-
 startTurboWarpBridge();
-
 server.listen(PORT, () => {
-  console.log(`UpDown Interact WSS + TurboWarp server listening on port ${PORT} (/interact)`);
+console.log(UpDown Interact WSS + TurboWarp GNews server listening on port ${PORT});
 });
