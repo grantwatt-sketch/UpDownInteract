@@ -147,7 +147,7 @@ wss.on('connection', (ws, req) => {
         break;
       }
 
-      // Instant kick/ban enforcement while user is connected
+            // Instant kick/ban enforcement while user is connected
       case 'FORCE_DISCONNECT': {
         const sender = onlineUsers.get(ws);
         if (!sender || sender.role !== 'Admin') return;
@@ -164,6 +164,20 @@ wss.on('connection', (ws, req) => {
         }
         break;
       }
+
+      // 👇 PASTE YOUR NEW SCRATCH CASE RIGHT HERE 👇
+      case 'SET_SCRATCH_CLOUD': {
+        if (!scratchCloudSession) return;
+        const varName = String(data.variable || '☁ bridge_data');
+        const numVal = String(data.value || '0').replace(/[^0-9.-]/g, '');
+        scratchCloudSession.set(varName, numVal);
+        break;
+      }
+
+      default:
+        break;
+    }
+  });
 
       default:
         break;
@@ -198,6 +212,44 @@ wss.on('close', () => {
   clearInterval(heartbeatInterval);
 });
 
+const ScratchCloud = require('scratch-cloud');
+let scratchCloudSession = null;
+
+async function startScratchBridge() {
+  if (!process.env.SCRATCH_USER || !process.env.SCRATCH_PASS || !process.env.SCRATCH_PROJECT_ID) {
+    console.log('Scratch credentials missing—skipping Scratch Cloud bridge.');
+    return;
+  }
+
+  try {
+    const session = await ScratchCloud.createSession(
+      process.env.SCRATCH_USER,
+      process.env.SCRATCH_PASS
+    );
+    scratchCloudSession = session.createCloudSession(process.env.SCRATCH_PROJECT_ID);
+    await scratchCloudSession.connect();
+    console.log('Connected to Scratch Cloud Project:', process.env.SCRATCH_PROJECT_ID);
+
+    // Relay updates from Scratch -> Your WebSocket clients
+    scratchCloudSession.on('set', (name, value) => {
+      broadcast({
+        type: 'SCRATCH_UPDATE',
+        variable: name,
+        value: value,
+        timestamp: Date.now()
+      });
+    });
+  } catch (err) {
+    console.error('Scratch Cloud connection failed:', err.message);
+  }
+}
+
+// Start the Scratch bridge right alongside your server
+startScratchBridge();
+
 server.listen(PORT, () => {
   console.log(`UpDown Interact WSS server listening on port ${PORT} (/interact)`);
 });
+
+
+
