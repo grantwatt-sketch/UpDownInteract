@@ -24,6 +24,11 @@ const onlineUsers = new Map();
 let twWs = null;
 let twConnected = false;
 
+let cachedHeadlines = [];
+let headlineIndex = 0;
+let lastFetchTime = 0;
+let lastPushedHeadline = '';
+
 const CHAR_MAP = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!?-';
 
 function encodeTextForScratch(text) {
@@ -40,46 +45,29 @@ function encodeTextForScratch(text) {
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'online',
-    service: 'UpDown Interact WSS + TurboWarp GNews Bridge',
-    onlineCount: onlineUsers.size,
     turbowarpConnected: twConnected,
     projectId: TW_PROJECT_ID,
     targetVariable: CLOUD_VAR_NAME,
-    gnewsConfigured: Boolean(GNEWS_API_KEY),
+    cachedCount: cachedHeadlines.length,
+    lastPushedHeadline,
     uptimeSeconds: Math.floor(process.uptime())
   });
 });
 
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact WebSocket & TurboWarp GNews Relay is running.');
+  res.status(200).send('UpDown Interact Auto-News Relay is running.');
 });
 
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ server, path: '/interact' });
 
-function broadcast(payload, excludeWs = null) {
+function broadcast(payload) {
   const raw = JSON.stringify(payload);
   for (const [client] of onlineUsers.entries()) {
-    if (client !== excludeWs && client.readyState === WebSocket.OPEN) {
+    if (client.readyState === WebSocket.OPEN) {
       client.send(raw);
     }
   }
-}
-
-function broadcastPresence() {
-  const roster = Array.from(onlineUsers.values()).map(u => ({
-    username: u.username,
-    displayName: u.displayName,
-    role: u.role,
-    pfp: u.pfp
-  }));
-
-  broadcast({
-    type: 'PRESENCE_UPDATE',
-    onlineCount: roster.length,
-    users: roster,
-    timestamp: Date.now()
-  });
 }
 
 function setTurboWarpVar(name, value) {
@@ -98,194 +86,56 @@ function setTurboWarpVar(name, value) {
   return true;
 }
 
-// Fetch GNews (or free fallback) & Push Encoded Digits to ☁ cloud_data67
 async function syncNewsToTurboWarp() {
-  if (!twConnected) {
-    console.log('Skipped news sync: TurboWarp not connected yet.');
-    return { ok: false, reason: 'TurboWarp not connected' };
+  // Auto-reconnect if TurboWarp socket dropped
+  if (!twWs || twWs.readyState !== WebSocket.OPEN) {
+    twConnected = false;
+    startTurboWarpBridge();
+    return;
   }
 
   try {
-    let headline = '';
-    if (GNEWS_API_KEY) {
-      const url = 'https://gnews.io' + encodeURIComponent(GNEWS_API_KEY);
-      const res = await fetch(url);
-      if (!res.ok) throw new Error('GNews HTTP ' + res.status);
-      const data = await res.json();
-      headline = (data.articles && data.articles[0] && data.articles[0].title) || 'NO HEADLINES FOUND';
-    } else {
-      const res = await fetch('https://spaceflightnewsapi.net');
-      if (!res.ok) throw new Error('Fallback News HTTP ' + res.status);
-      const data = await res.json();
-      headline = (data.results && data.results[0] && data.results[0].title) || 'NO HEADLINES FOUND';
+    const now = Date.now();
+    // Fetch fresh batch of 10 headlines every 15 minutes (900,000 ms)
+    if (cachedHeadlines.length === 0 || now - lastFetchTime > 900000) {
+      if (GNEWS_API_KEY) {
+        const url = 'https://gnews.io' + encodeURIComponent(GNEWS_API_KEY);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('GNews HTTP ' + res.status);
+        const data = await res.json();
+        cachedHeadlines = (data.articles || []).map(a => a.title).filter(Boolean);
+      } else {
+        const res = await fetch('https://spaceflightnewsapi.net');
+        if (!res.ok) throw new Error('Spaceflight HTTP ' + res.status);
+        const data = await res.json();
+        cachedHeadlines = (data.results || []).map(r => r.title).filter(Boolean);
+      }
+      lastFetchTime = now;
+      headlineIndex = 0;
+      console.log(`Fetched ${cachedHeadlines.length} headlines into cache.`);
     }
 
+    if (cachedHeadlines.length === 0) return;
+
+    const headline = cachedHeadlines[headlineIndex % cachedHeadlines.length];
+    headlineIndex++;
+    lastPushedHeadline = headline;
+
     const encoded = encodeTextForScratch(headline);
-    const sent = setTurboWarpVar(CLOUD_VAR_NAME, encoded);
-    console.log(`Synced News -> ${CLOUD_VAR_NAME} | Sent: ${sent} | Headline: ${headline}`);
+    setTurboWarpVar(CLOUD_VAR_NAME, encoded);
+    console.log(`[10s Loop] Pushed -> ${CLOUD_VAR_NAME}: ${headline}`);
 
-    broadcast({
-      type: 'NEWS_UPDATE',
-      headline,
-      encoded,
-      timestamp: Date.now()
-    });
-
-    return { ok: sent, headline, encoded };
+    broadcast({ type: 'NEWS_UPDATE', headline, encoded, timestamp: now });
   } catch (err) {
-    console.error('News sync failed:', err.message);
-    return { ok: false, error: err.message };
+    console.error('News loop error:', err.message);
   }
 }
 
-// Instant browser trigger to force a news update & see the exact result
-app.get('/test-news', async (req, res) => {
-  const result = await syncNewsToTurboWarp();
-  res.json(result);
-});
-
-wss.on('connection', (ws) => {
-  ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true; });
-
-  ws.send(JSON.stringify({
-    type: 'SYSTEM_WELCOME',
-    message: 'Connected to UpDown Interact WSS + TurboWarp GNews relay.',
-    turbowarpConnected: twConnected,
-    targetVariable: CLOUD_VAR_NAME,
-    timestamp: Date.now()
-  }));
-
-  ws.on('message', (rawMessage) => {
-    let data;
-    try {
-      data = JSON.parse(rawMessage.toString());
-    } catch (err) {
-      ws.send(JSON.stringify({ type: 'ERROR', message: 'Invalid JSON payload' }));
-      return;
-    }
-
-    switch (data.type) {
-      case 'IDENTIFY': {
-        if (!data.username) return;
-        onlineUsers.set(ws, {
-          username: String(data.username),
-          displayName: String(data.displayName || data.username),
-          role: String(data.role || 'Starter'),
-          pfp: String(data.pfp || ''),
-          connectedAt: Date.now()
-        });
-        broadcastPresence();
-        break;
-      }
-
-      case 'ADMIN_ANNOUNCEMENT': {
-        const sender = onlineUsers.get(ws);
-        if (!sender || sender.role !== 'Admin') {
-          ws.send(JSON.stringify({ type: 'ERROR', message: 'Unauthorized: Admin role required.' }));
-          return;
-        }
-        broadcast({
-          type: 'ANNOUNCEMENT',
-          from: sender.displayName,
-          title: String(data.title || 'SERVER ANNOUNCEMENT'),
-          message: String(data.message || ''),
-          timestamp: Date.now()
-        });
-        break;
-      }
-
-      case 'TRIGGER_EVENT': {
-        const sender = onlineUsers.get(ws);
-        if (!sender) return;
-
-        const payload = {
-          type: 'LIVE_EVENT',
-          eventType: String(data.eventType || 'TROLL'),
-          assetName: String(data.assetName || ''),
-          from: sender.username,
-          targetUser: data.targetUser ? String(data.targetUser) : null,
-          timestamp: Date.now()
-        };
-
-        if (payload.targetUser) {
-          for (const [client, info] of onlineUsers.entries()) {
-            if (info.username.toLowerCase() === payload.targetUser.toLowerCase() && client.readyState === WebSocket.OPEN) {
-              client.send(JSON.stringify(payload));
-            }
-          }
-        } else {
-          broadcast(payload);
-        }
-        break;
-      }
-
-      case 'SYNC_PING': {
-        broadcast({
-          type: 'SYNC_NOTIFY',
-          scope: String(data.scope || 'ALL'),
-          targetUser: data.targetUser ? String(data.targetUser) : null,
-          timestamp: Date.now()
-        }, ws);
-        break;
-      }
-
-      case 'FORCE_DISCONNECT': {
-        const sender = onlineUsers.get(ws);
-        if (!sender || sender.role !== 'Admin') return;
-        const target = String(data.targetUser || '').toLowerCase();
-
-        for (const [client, info] of onlineUsers.entries()) {
-          if (info.username.toLowerCase() === target && client.readyState === WebSocket.OPEN) {
-            client.send(JSON.stringify({
-              type: 'BANNED_NOTICE',
-              reason: String(data.reason || 'Banned by Admin')
-            }));
-            client.close(4003, 'Banned by Admin');
-          }
-        }
-        break;
-      }
-
-      case 'SET_SCRATCH_CLOUD': {
-        const varName = String(data.variable || CLOUD_VAR_NAME);
-        const ok = setTurboWarpVar(varName, data.value);
-        if (!ok) {
-          ws.send(JSON.stringify({ type: 'ERROR', message: 'TurboWarp not connected or non-numeric value.' }));
-          return;
-        }
-        ws.send(JSON.stringify({
-          type: 'SCRATCH_SET_OK',
-          variable: varName,
-          value: String(data.value),
-          timestamp: Date.now()
-        }));
-        break;
-      }
-
-      case 'REFRESH_NEWS': {
-        syncNewsToTurboWarp();
-        break;
-      }
-
-      default:
-        break;
-    }
-  });
-
-  ws.on('close', () => {
-    if (onlineUsers.has(ws)) {
-      onlineUsers.delete(ws);
-      broadcastPresence();
-    }
-  });
-
-  ws.on('error', (err) => {
-    console.error('WebSocket client error:', err.message);
-  });
-});
-
 function startTurboWarpBridge() {
+  if (twWs && (twWs.readyState === WebSocket.CONNECTING || twWs.readyState === WebSocket.OPEN)) {
+    return;
+  }
+
   twWs = new WebSocket('wss://clouddata.turbowarp.org', {
     headers: {
       'Origin': 'https://turbowarp.org',
@@ -302,7 +152,8 @@ function startTurboWarpBridge() {
       project_id: String(TW_PROJECT_ID)
     }) + '\n');
 
-    setTimeout(syncNewsToTurboWarp, 2000);
+    // Push first headline 1 second after handshake
+    setTimeout(syncNewsToTurboWarp, 1000);
   });
 
   twWs.on('message', (raw) => {
@@ -311,10 +162,6 @@ function startTurboWarpBridge() {
       try {
         const msg = JSON.parse(line);
         if (msg.method === 'set') {
-          if (msg.name === CLOUD_VAR_NAME && String(msg.value) === '1') {
-            syncNewsToTurboWarp();
-          }
-
           broadcast({
             type: 'SCRATCH_UPDATE',
             variable: msg.name,
@@ -328,8 +175,9 @@ function startTurboWarpBridge() {
 
   twWs.on('close', (code) => {
     twConnected = false;
-    console.log(`TurboWarp Cloud closed (Code ${code})—retrying in 10s...`);
-    setTimeout(startTurboWarpBridge, 10000);
+    twWs = null;
+    console.log(`TurboWarp Cloud closed (Code ${code})—reconnecting in 5s...`);
+    setTimeout(startTurboWarpBridge, 5000);
   });
 
   twWs.on('error', (err) => {
@@ -337,26 +185,16 @@ function startTurboWarpBridge() {
   });
 }
 
-// Refresh GNews every 15 minutes (96 requests/day, within GNews's 100/day free limit)
-setInterval(syncNewsToTurboWarp, 900000);
-
-const heartbeatInterval = setInterval(() => {
-  wss.clients.forEach((ws) => {
-    if (ws.isAlive === false) {
-      onlineUsers.delete(ws);
-      return ws.terminate();
-    }
-    ws.isAlive = false;
-    ws.ping();
-  });
-}, 30000);
-
-wss.on('close', () => {
-  clearInterval(heartbeatInterval);
+wss.on('connection', (ws) => {
+  onlineUsers.set(ws, { connectedAt: Date.now() });
+  ws.send(JSON.stringify({ type: 'SYSTEM_WELCOME', turbowarpConnected: twConnected }));
+  ws.on('close', () => onlineUsers.delete(ws));
 });
 
+// Start TurboWarp connection immediately and run the 10-second loop continuously
 startTurboWarpBridge();
+setInterval(syncNewsToTurboWarp, 10000);
 
 server.listen(PORT, () => {
-  console.log(`UpDown Interact WSS + TurboWarp GNews server listening on port ${PORT}`);
+  console.log(`Server listening on port ${PORT} — 10s TurboWarp auto-loop active`);
 });
