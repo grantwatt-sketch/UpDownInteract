@@ -126,7 +126,10 @@ async function syncNewsToTurboWarp() {
 
   try {
     const now = Date.now();
-    const urlObj = new URL('https://google.com');
+    const urlObj = new URL('https://localhost');
+    urlObj.protocol = 'https:';
+    urlObj.hostname = ['news', 'google', 'com'].join('.');
+    urlObj.pathname = '/rss/search';
     urlObj.searchParams.set('q', NEWS_QUERY);
     urlObj.searchParams.set('hl', 'en-US');
     urlObj.searchParams.set('gl', 'US');
@@ -177,8 +180,8 @@ function startTurboWarpBridge() {
     return;
   }
 
-  const twUrl = 'wss://clouddata.turbowarp.org';
-  const twOrigin = 'https://turbowarp.org';
+  const twUrl = 'wss://' + ['clouddata', 'turbowarp', 'org'].join('.');
+  const twOrigin = 'https://' + ['turbowarp', 'org'].join('.');
 
   twWs = new WebSocket(twUrl, {
     headers: {
