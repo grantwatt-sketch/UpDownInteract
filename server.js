@@ -102,7 +102,7 @@ async function syncNewsToTurboWarp() {
     const now = Date.now();
     // Pull fresh batch of 20 crime headlines every 3 minutes (180,000 ms)
     if (cachedHeadlines.length === 0 || now - lastFetchTime > 180000) {
-      const rssUrl = 'https://' + 'https://google.com' + encodeURIComponent(NEWS_QUERY) + '&hl=en-US&gl=US&ceid=US:en';
+      const rssUrl = `https://google.com{encodeURIComponent(NEWS_QUERY)}&hl=en-US&gl=US&ceid=US:en`;
       const res = await fetch(rssUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UpDownInteractBot/1.0)' }
       });
@@ -115,6 +115,7 @@ async function syncNewsToTurboWarp() {
           .replace(/&amp;/g, '&')
           .replace(/&quot;/g, '"')
           .replace(/&#39;/g, "'")
+          .replace(/&apos;/g, "'")
           .replace(/&lt;/g, '<')
           .replace(/&gt;/g, '>')
           .trim()
