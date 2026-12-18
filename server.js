@@ -5,10 +5,8 @@ const WebSocket = require('ws');
 const app = express();
 const PORT = process.env.PORT || 8080;
 
-// Prefer Render Environment Variables; fallback included for initial testing (rotate password afterward)
-const SCRATCH_USER = process.env.SCRATCH_USER || 'gsquish';
-const SCRATCH_PASS = process.env.SCRATCH_PASS || '547257729';
-const SCRATCH_PROJECT_ID = process.env.SCRATCH_PROJECT_ID || '1452608034';
+const TW_USER = process.env.SCRATCH_USER || 'gsquish';
+const TW_PROJECT_ID = process.env.SCRATCH_PROJECT_ID || '1452608034';
 
 app.use(express.json());
 
@@ -21,23 +19,23 @@ app.use((req, res, next) => {
 });
 
 const onlineUsers = new Map();
-let scratchWs = null;
-let scratchConnected = false;
+let twWs = null;
+let twConnected = false;
 
 // Health Check Route
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'online',
-    service: 'UpDown Interact WSS + Scratch Bridge',
+    service: 'UpDown Interact WSS + TurboWarp Cloud Bridge',
     onlineCount: onlineUsers.size,
-    scratchConnected,
-    scratchProject: SCRATCH_PROJECT_ID,
+    turbowarpConnected: twConnected,
+    projectId: TW_PROJECT_ID,
     uptimeSeconds: Math.floor(process.uptime())
   });
 });
 
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact WebSocket & Scratch Relay is running. Connect via wss://https://onrender.com');
+  res.status(200).send('UpDown Interact WebSocket & TurboWarp Relay is running. Connect via wss://https://onrender.com');
 });
 
 const server = http.createServer(app);
@@ -68,16 +66,16 @@ function broadcastPresence() {
   });
 }
 
-function setScratchCloudVar(name, value) {
-  if (!scratchWs || scratchWs.readyState !== WebSocket.OPEN) return false;
+function setTurboWarpVar(name, value) {
+  if (!twWs || twWs.readyState !== WebSocket.OPEN) return false;
   const cleanName = name.startsWith('☁ ') ? name : `☁ ${name}`;
   const cleanVal = String(value).replace(/[^0-9.-]/g, '');
   if (!cleanVal) return false;
 
-  scratchWs.send(JSON.stringify({
+  twWs.send(JSON.stringify({
     method: 'set',
-    user: SCRATCH_USER,
-    project_id: String(SCRATCH_PROJECT_ID),
+    user: TW_USER,
+    project_id: String(TW_PROJECT_ID),
     name: cleanName,
     value: cleanVal
   }) + '\n');
@@ -90,8 +88,8 @@ wss.on('connection', (ws) => {
 
   ws.send(JSON.stringify({
     type: 'SYSTEM_WELCOME',
-    message: 'Connected to UpDown Interact WSS + Scratch relay.',
-    scratchConnected,
+    message: 'Connected to UpDown Interact WSS + TurboWarp relay.',
+    turbowarpConnected: twConnected,
     timestamp: Date.now()
   }));
 
@@ -188,9 +186,9 @@ wss.on('connection', (ws) => {
 
       case 'SET_SCRATCH_CLOUD': {
         const varName = String(data.variable || '☁ bridge_data');
-        const ok = setScratchCloudVar(varName, data.value);
+        const ok = setTurboWarpVar(varName, data.value);
         if (!ok) {
-          ws.send(JSON.stringify({ type: 'ERROR', message: 'Scratch not connected or non-numeric value.' }));
+          ws.send(JSON.stringify({ type: 'ERROR', message: 'TurboWarp not connected or non-numeric value.' }));
           return;
         }
         ws.send(JSON.stringify({
@@ -219,77 +217,54 @@ wss.on('connection', (ws) => {
   });
 });
 
-// Native Scratch Cloud WebSocket Login + Handshake
-async function startScratchBridge() {
-  const scratchBase = 'https://scratch.' + 'mit.edu';
-  try {
-    const loginRes = await fetch(scratchBase + '/login/', {
-      method: 'POST',
-      headers: {
-        'X-CSRFToken': 'a',
-        'X-Requested-With': 'XMLHttpRequest',
-        'Referer': scratchBase,
-        'Cookie': 'scratchcsrftoken=a; scratchlanguage=en;',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ username: SCRATCH_USER, password: SCRATCH_PASS })
-    });
+// Connect to TurboWarp Cloud (Zero cookies or login required)
+function startTurboWarpBridge() {
+  const twHost = 'clouddata.turbowarp.' + 'org';
+  const twOrigin = 'https://turbowarp.' + 'org';
 
-    const rawCookies = loginRes.headers.get('set-cookie') || '';
-    const sessionMatch = rawCookies.match(/scratchsessionsid="([^"]+)"|scratchsessionsid=([^;]+)/);
-    const sessionId = sessionMatch ? (sessionMatch[1] || sessionMatch[2]) : null;
-
-    if (!sessionId) {
-      console.error('Scratch login failed (verify credentials or check if Scratch blocked cloud login).');
-      return;
+  twWs = new WebSocket('wss://' + twHost, {
+    headers: {
+      'Origin': twOrigin,
+      'User-Agent': 'UpDownInteract-Bridge/1.0'
     }
+  });
 
-    scratchWs = new WebSocket('wss://clouddata.scratch.' + 'mit.edu', {
-      headers: {
-        'Cookie': `scratchsessionsid=${sessionId};`,
-        'Origin': scratchBase
-      }
-    });
+  twWs.on('open', () => {
+    twConnected = true;
+    console.log('Connected to TurboWarp Cloud Project:', TW_PROJECT_ID);
+    twWs.send(JSON.stringify({
+      method: 'handshake',
+      user: TW_USER,
+      project_id: String(TW_PROJECT_ID)
+    }) + '\n');
+  });
 
-    scratchWs.on('open', () => {
-      scratchConnected = true;
-      console.log('Connected to Scratch Cloud Project:', SCRATCH_PROJECT_ID);
-      scratchWs.send(JSON.stringify({
-        method: 'handshake',
-        user: SCRATCH_USER,
-        project_id: String(SCRATCH_PROJECT_ID)
-      }) + '\n');
-    });
+  twWs.on('message', (raw) => {
+    const lines = raw.toString().split('\n').filter(Boolean);
+    for (const line of lines) {
+      try {
+        const msg = JSON.parse(line);
+        if (msg.method === 'set') {
+          broadcast({
+            type: 'SCRATCH_UPDATE',
+            variable: msg.name,
+            value: msg.value,
+            timestamp: Date.now()
+          });
+        }
+      } catch (e) {}
+    }
+  });
 
-    scratchWs.on('message', (raw) => {
-      const lines = raw.toString().split('\n').filter(Boolean);
-      for (const line of lines) {
-        try {
-          const msg = JSON.parse(line);
-          if (msg.method === 'set') {
-            broadcast({
-              type: 'SCRATCH_UPDATE',
-              variable: msg.name,
-              value: msg.value,
-              timestamp: Date.now()
-            });
-          }
-        } catch (e) {}
-      }
-    });
+  twWs.on('close', (code) => {
+    twConnected = false;
+    console.log(`TurboWarp Cloud closed (Code ${code})—retrying in 10s...`);
+    setTimeout(startTurboWarpBridge, 10000);
+  });
 
-    scratchWs.on('close', () => {
-      scratchConnected = false;
-      console.log('Scratch Cloud disconnected—retrying in 15s...');
-      setTimeout(startScratchBridge, 15000);
-    });
-
-    scratchWs.on('error', (err) => {
-      console.error('Scratch WS error:', err.message);
-    });
-  } catch (err) {
-    console.error('Scratch bridge error:', err.message);
-  }
+  twWs.on('error', (err) => {
+    console.error('TurboWarp WS error:', err.message);
+  });
 }
 
 const heartbeatInterval = setInterval(() => {
@@ -307,8 +282,8 @@ wss.on('close', () => {
   clearInterval(heartbeatInterval);
 });
 
-startScratchBridge();
+startTurboWarpBridge();
 
 server.listen(PORT, () => {
-  console.log(`UpDown Interact WSS + Scratch server listening on port ${PORT} (/interact)`);
+  console.log(`UpDown Interact WSS + TurboWarp server listening on port ${PORT} (/interact)`);
 });
