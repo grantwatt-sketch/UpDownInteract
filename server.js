@@ -5,29 +5,42 @@ const WebSocket = require('ws');
 const app = express();
 const PORT = process.env.PORT || 8080;
 
+// Temporary test fallback (prefer Render Environment Variables & change password after testing)
+const SCRATCH_USER = process.env.SCRATCH_USER || 'gsquish';
+const SCRATCH_PASS = process.env.SCRATCH_PASS || '547257729';
+const SCRATCH_PROJECT_ID = process.env.SCRATCH_PROJECT_ID || '1452608034';
+
 app.use(express.json());
 
-// Track connected clients: Map<WebSocket, { username, displayName, role, pfp, connectedAt }>
-const onlineUsers = new Map();
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Content-Type');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  if (req.method === 'OPTIONS') return res.sendStatus(200);
+  next();
+});
 
-// 1. Health Check Route (Point UptimeRobot / cron-job.org here every 5 mins)
+const onlineUsers = new Map();
+let scratchWs = null;
+let scratchConnected = false;
+
+// Health Check Route
 app.get('/health', (req, res) => {
   res.status(200).json({
     status: 'online',
-    service: 'UpDown Interact WSS',
+    service: 'UpDown Interact WSS + Scratch Bridge',
     onlineCount: onlineUsers.size,
+    scratchConnected,
+    scratchProject: SCRATCH_PROJECT_ID,
     uptimeSeconds: Math.floor(process.uptime())
   });
 });
 
-// Root route for quick browser verification
 app.get('/', (req, res) => {
-  res.status(200).send('UpDown Interact WebSocket Relay is running. Connect via wss://<your-domain>/interact');
+  res.status(200).send('UpDown Interact WebSocket & Scratch Relay is running. Connect via wss://<your-domain>/interact');
 });
 
 const server = http.createServer(app);
-
-// Attach WebSocket server strictly to /interact
 const wss = new WebSocket.Server({ server, path: '/interact' });
 
 function broadcast(payload, excludeWs = null) {
@@ -55,17 +68,30 @@ function broadcastPresence() {
   });
 }
 
-wss.on('connection', (ws, req) => {
+function setScratchCloudVar(name, value) {
+  if (!scratchWs || scratchWs.readyState !== WebSocket.OPEN) return false;
+  const cleanName = name.startsWith('☁ ') ? name : `☁ ${name}`;
+  const cleanVal = String(value).replace(/[^0-9.-]/g, '');
+  if (!cleanVal) return false;
+
+  scratchWs.send(JSON.stringify({
+    method: 'set',
+    user: SCRATCH_USER,
+    project_id: String(SCRATCH_PROJECT_ID),
+    name: cleanName,
+    value: cleanVal
+  }) + '\n');
+  return true;
+}
+
+wss.on('connection', (ws) => {
   ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
 
-  ws.on('pong', () => {
-    ws.isAlive = true;
-  });
-
-  // Welcome handshake
   ws.send(JSON.stringify({
     type: 'SYSTEM_WELCOME',
-    message: 'Connected to UpDown Interact WSS relay.',
+    message: 'Connected to UpDown Interact WSS + Scratch relay.',
+    scratchConnected,
     timestamp: Date.now()
   }));
 
@@ -79,7 +105,6 @@ wss.on('connection', (ws, req) => {
     }
 
     switch (data.type) {
-      // User logs into the Google Slides sidebar
       case 'IDENTIFY': {
         if (!data.username) return;
         onlineUsers.set(ws, {
@@ -93,7 +118,6 @@ wss.on('connection', (ws, req) => {
         break;
       }
 
-      // Admin global top-banner pop-up announcement
       case 'ADMIN_ANNOUNCEMENT': {
         const sender = onlineUsers.get(ws);
         if (!sender || sender.role !== 'Admin') {
@@ -110,15 +134,14 @@ wss.on('connection', (ws, req) => {
         break;
       }
 
-      // Trolls (global or targeted), Server Boosts, and Audio/GIF triggers
       case 'TRIGGER_EVENT': {
         const sender = onlineUsers.get(ws);
         if (!sender) return;
 
         const payload = {
           type: 'LIVE_EVENT',
-          eventType: String(data.eventType || 'TROLL'), // TROLL | SINGLE_TROLL | SERVER_BOOST
-          assetName: String(data.assetName || ''),      // Matches filename without extension
+          eventType: String(data.eventType || 'TROLL'),
+          assetName: String(data.assetName || ''),
           from: sender.username,
           targetUser: data.targetUser ? String(data.targetUser) : null,
           timestamp: Date.now()
@@ -136,18 +159,16 @@ wss.on('connection', (ws, req) => {
         break;
       }
 
-      // Live feed ping for new posts, friend requests, or bans
       case 'SYNC_PING': {
         broadcast({
           type: 'SYNC_NOTIFY',
-          scope: String(data.scope || 'ALL'), // POSTS | MAILBOX | BANS | FRIENDS
+          scope: String(data.scope || 'ALL'),
           targetUser: data.targetUser ? String(data.targetUser) : null,
           timestamp: Date.now()
         }, ws);
         break;
       }
 
-            // Instant kick/ban enforcement while user is connected
       case 'FORCE_DISCONNECT': {
         const sender = onlineUsers.get(ws);
         if (!sender || sender.role !== 'Admin') return;
@@ -165,19 +186,21 @@ wss.on('connection', (ws, req) => {
         break;
       }
 
-      // 👇 PASTE YOUR NEW SCRATCH CASE RIGHT HERE 👇
       case 'SET_SCRATCH_CLOUD': {
-        if (!scratchCloudSession) return;
         const varName = String(data.variable || '☁ bridge_data');
-        const numVal = String(data.value || '0').replace(/[^0-9.-]/g, '');
-        scratchCloudSession.set(varName, numVal);
+        const ok = setScratchCloudVar(varName, data.value);
+        if (!ok) {
+          ws.send(JSON.stringify({ type: 'ERROR', message: 'Scratch not connected or non-numeric value.' }));
+          return;
+        }
+        ws.send(JSON.stringify({
+          type: 'SCRATCH_SET_OK',
+          variable: varName,
+          value: String(data.value),
+          timestamp: Date.now()
+        }));
         break;
       }
-
-      default:
-        break;
-    }
-  });
 
       default:
         break;
@@ -196,7 +219,78 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-// Keep-alive heartbeat every 30s so proxies don't drop idle WebSocket connections
+// Native Scratch Cloud WebSocket Login + Handshake
+async function startScratchBridge() {
+  try {
+    const loginRes = await fetch('https://mit.edu', {
+      method: 'POST',
+      headers: {
+        'X-CSRFToken': 'a',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Referer': 'https://mit.edu',
+        'Cookie': 'scratchcsrftoken=a; scratchlanguage=en;',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ username: SCRATCH_USER, password: SCRATCH_PASS })
+    });
+
+    const rawCookies = loginRes.headers.get('set-cookie') || '';
+    const sessionMatch = rawCookies.match(/scratchsessionsid="([^"]+)"|scratchsessionsid=([^;]+)/);
+    const sessionId = sessionMatch ? (sessionMatch[1] || sessionMatch[2]) : null;
+
+    if (!sessionId) {
+      console.error('Scratch login failed (verify credentials or check if Scratch blocked cloud login).');
+      return;
+    }
+
+    scratchWs = new WebSocket('wss://clouddata.scratch.mit.edu', {
+      headers: {
+        'Cookie': `scratchsessionsid=${sessionId};`,
+        'Origin': 'https://mit.edu'
+      }
+    });
+
+    scratchWs.on('open', () => {
+      scratchConnected = true;
+      console.log('Connected to Scratch Cloud Project:', SCRATCH_PROJECT_ID);
+      scratchWs.send(JSON.stringify({
+        method: 'handshake',
+        user: SCRATCH_USER,
+        project_id: String(SCRATCH_PROJECT_ID)
+      }) + '\n');
+    });
+
+    scratchWs.on('message', (raw) => {
+      const lines = raw.toString().split('\n').filter(Boolean);
+      for (const line of lines) {
+        try {
+          const msg = JSON.parse(line);
+          if (msg.method === 'set') {
+            broadcast({
+              type: 'SCRATCH_UPDATE',
+              variable: msg.name,
+              value: msg.value,
+              timestamp: Date.now()
+            });
+          }
+        } catch (e) {}
+      }
+    });
+
+    scratchWs.on('close', () => {
+      scratchConnected = false;
+      console.log('Scratch Cloud disconnected—retrying in 15s...');
+      setTimeout(startScratchBridge, 15000);
+    });
+
+    scratchWs.on('error', (err) => {
+      console.error('Scratch WS error:', err.message);
+    });
+  } catch (err) {
+    console.error('Scratch bridge error:', err.message);
+  }
+}
+
 const heartbeatInterval = setInterval(() => {
   wss.clients.forEach((ws) => {
     if (ws.isAlive === false) {
@@ -212,44 +306,8 @@ wss.on('close', () => {
   clearInterval(heartbeatInterval);
 });
 
-const ScratchCloud = require('scratch-cloud');
-let scratchCloudSession = null;
-
-async function startScratchBridge() {
-  if (!process.env.gsquish || !process.env.547257729 || !process.env.1452608034) {
-    console.log('Scratch credentials missing—skipping Scratch Cloud bridge.');
-    return;
-  }
-
-  try {
-    const session = await ScratchCloud.createSession(
-      process.env.gsquish,
-      process.env.547257729
-    );
-    scratchCloudSession = session.createCloudSession(process.env.1452608034);
-    await scratchCloudSession.connect();
-    console.log('Connected to Scratch Cloud Project:', process.env.1452608034);
-
-    // Relay updates from Scratch -> Your WebSocket clients
-    scratchCloudSession.on('set', (name, value) => {
-      broadcast({
-        type: 'SCRATCH_UPDATE',
-        variable: name,
-        value: value,
-        timestamp: Date.now()
-      });
-    });
-  } catch (err) {
-    console.error('Scratch Cloud connection failed:', err.message);
-  }
-}
-
-// Start the Scratch bridge right alongside your server
 startScratchBridge();
 
 server.listen(PORT, () => {
-  console.log(`UpDown Interact WSS server listening on port ${PORT} (/interact)`);
+  console.log(`UpDown Interact WSS + Scratch server listening on port ${PORT} (/interact)`);
 });
-
-
-
