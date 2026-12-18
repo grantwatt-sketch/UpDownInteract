@@ -1,5 +1,6 @@
 const express = require('express');
 const http = require('http');
+const https = require('https');
 const WebSocket = require('ws');
 
 const app = express();
@@ -42,6 +43,32 @@ function encodeTextForScratch(text) {
     digits += String(code).padStart(2, '0');
   }
   return digits || '01';
+}
+
+// Reliable HTTPS GET helper with redirect support
+function fetchText(url, redirectsLeft = 5) {
+  return new Promise((resolve, reject) => {
+    https.get(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'application/rss+xml, application/xml, text/xml, */*'
+      }
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
+        const nextUrl = new URL(res.headers.location, url).toString();
+        res.resume();
+        return resolve(fetchText(nextUrl, redirectsLeft - 1));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('RSS HTTP ' + res.statusCode));
+      }
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => resolve(data));
+    }).on('error', reject);
+  });
 }
 
 app.get('/health', (req, res) => {
@@ -102,19 +129,13 @@ async function syncNewsToTurboWarp() {
     const now = Date.now();
     // Pull fresh batch of 20 crime headlines every 3 minutes (180,000 ms)
     if (cachedHeadlines.length === 0 || now - lastFetchTime > 180000) {
-      const params = new URLSearchParams({
-        q: NEWS_QUERY,
-        hl: 'en-US',
-        gl: 'US',
-        ceid: 'US:en'
-      });
-      const rssUrl = 'https://' + 'https://google.com?' + params.toString();
+      const urlObj = new URL('https://google.com');
+      urlObj.searchParams.set('q', NEWS_QUERY);
+      urlObj.searchParams.set('hl', 'en-US');
+      urlObj.searchParams.set('gl', 'US');
+      urlObj.searchParams.set('ceid', 'US:en');
 
-      const res = await fetch(rssUrl, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; UpDownInteractBot/1.0)' }
-      });
-      if (!res.ok) throw new Error('RSS HTTP ' + res.status);
-      const xml = await res.text();
+      const xml = await fetchText(urlObj.toString());
 
       const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)];
       cachedHeadlines = matches
@@ -156,8 +177,8 @@ function startTurboWarpBridge() {
     return;
   }
 
-  const twUrl = 'wss://' + 'clouddata.turbowarp.org';
-  const twOrigin = 'https://' + 'turbowarp.org';
+  const twUrl = 'wss://clouddata.turbowarp.org';
+  const twOrigin = 'https://turbowarp.org';
 
   twWs = new WebSocket(twUrl, {
     headers: {
