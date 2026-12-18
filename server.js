@@ -29,7 +29,6 @@ let twConnected = false;
 
 let cachedHeadlines = [];
 let headlineIndex = 0;
-let lastFetchTime = 0;
 let lastPushedHeadline = '';
 
 const CHAR_MAP = ' ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,!?-';
@@ -117,7 +116,7 @@ function setTurboWarpVar(name, value) {
   return true;
 }
 
-// Unlimited Google News RSS Crime Feed (Zero API keys, no daily rate cap)
+// Fetch Google News RSS Crime Feed every 10 seconds
 async function syncNewsToTurboWarp() {
   if (!twWs || twWs.readyState !== WebSocket.OPEN) {
     twConnected = false;
@@ -127,36 +126,37 @@ async function syncNewsToTurboWarp() {
 
   try {
     const now = Date.now();
-    // Pull fresh batch of 20 crime headlines every 3 minutes (180,000 ms)
-    if (cachedHeadlines.length === 0 || now - lastFetchTime > 180000) {
-      const urlObj = new URL('https://google.com');
-      urlObj.searchParams.set('q', NEWS_QUERY);
-      urlObj.searchParams.set('hl', 'en-US');
-      urlObj.searchParams.set('gl', 'US');
-      urlObj.searchParams.set('ceid', 'US:en');
+    const urlObj = new URL('https://google.com');
+    urlObj.searchParams.set('q', NEWS_QUERY);
+    urlObj.searchParams.set('hl', 'en-US');
+    urlObj.searchParams.set('gl', 'US');
+    urlObj.searchParams.set('ceid', 'US:en');
 
-      const xml = await fetchText(urlObj.toString());
+    const xml = await fetchText(urlObj.toString());
 
-      const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)];
-      cachedHeadlines = matches
-        .map(m => m[1]
-          .replace(/&amp;/g, '&')
-          .replace(/&quot;/g, '"')
-          .replace(/&#39;/g, "'")
-          .replace(/&apos;/g, "'")
-          .replace(/&lt;/g, '<')
-          .replace(/&gt;/g, '>')
-          .trim()
-        )
-        .filter(Boolean)
-        .slice(0, 20);
+    const matches = [...xml.matchAll(/<item>[\s\S]*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?<\/title>/g)];
+    const freshHeadlines = matches
+      .map(m => m[1]
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .trim()
+      )
+      .filter(Boolean)
+      .slice(0, 20);
 
-      lastFetchTime = now;
-      headlineIndex = 0;
+    if (freshHeadlines.length > 0) {
+      cachedHeadlines = freshHeadlines;
       console.log('Fetched ' + cachedHeadlines.length + ' crime headlines.');
     }
 
-    if (cachedHeadlines.length === 0) return;
+    if (cachedHeadlines.length === 0) {
+      console.log('No headlines parsed from RSS feed.');
+      return;
+    }
 
     const headline = cachedHeadlines[headlineIndex % cachedHeadlines.length];
     headlineIndex++;
@@ -234,7 +234,7 @@ wss.on('connection', (ws) => {
   ws.on('close', () => onlineUsers.delete(ws));
 });
 
-// Start TurboWarp connection immediately and push a fresh crime headline every 10 seconds
+// Start TurboWarp connection immediately and fetch/push a fresh crime headline every 10 seconds
 startTurboWarpBridge();
 setInterval(syncNewsToTurboWarp, 10000);
 
